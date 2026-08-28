@@ -1,0 +1,12 @@
+{
+  "webTools": {
+    "search": {
+      "activeByDefault": false,
+      "endpoint": "https://mcp.exa.ai/mcp",
+      "apiKey": "$EXA_API_KEY",
+      "timeoutSeconds": 25,
+      "defaultMaxResults": 8,
+      "defaultDepth": "auto"
+    }
+  }
+}
