@@ -1,91 +1,95 @@
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import { loadWebToolsConfiguration, resolveWebToolsConfiguration } from "../pi-settings.ts";
 import { Redacted } from "../redacted.ts";
+import { getWebToolsSettings } from "../settings.ts";
 
-test("web-tools uses official Exa defaults with search inactive", () => {
-	const configuration = resolveWebToolsConfiguration(undefined, undefined, {});
+function temporaryAgentDir(t: TestContext): string {
+	const agentDir = mkdtempSync(join(tmpdir(), "web-tools-settings-"));
+	t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+	return agentDir;
+}
 
-	assert.equal(configuration.settings.search.endpoint, "https://mcp.exa.ai/mcp");
-	assert.equal(configuration.searchActiveByDefault, false);
+test("first load creates a config matching the documented defaults and ignores main Pi settings", (t) => {
+	const agentDir = temporaryAgentDir(t);
+	const piSettingsPath = join(agentDir, "settings.json");
+	const piSettings = JSON.stringify({ webTools: { search: { timeoutSeconds: 99 } } });
+	writeFileSync(piSettingsPath, piSettings);
+
+	const configuration = loadWebToolsConfiguration({ agentDir, env: {} });
+	const generated = JSON.parse(readFileSync(join(agentDir, "pi-web-tools", "settings.json"), "utf8"));
+	const example = JSON.parse(readFileSync(new URL("../settings.example.json", import.meta.url), "utf8"));
+
+	assert.deepEqual(generated, example);
+	assert.deepEqual(configuration.settings, getWebToolsSettings());
 	assert.equal(configuration.searchApiKey, undefined);
 	assert.deepEqual(configuration.issues, []);
+	assert.equal(readFileSync(piSettingsPath, "utf8"), piSettings);
 });
 
-test("project search settings override global settings", () => {
-	const configuration = resolveWebToolsConfiguration(
-		{
-			webTools: {
-				search: {
-					activeByDefault: true,
-					timeoutSeconds: 40,
-					defaultMaxResults: 5,
-					defaultDepth: "fast",
-					apiKey: "global-secret",
-				},
-			},
-		},
-		{ webTools: { search: { timeoutSeconds: 10, apiKey: "$EXA_API_KEY" } } },
-		{ EXA_API_KEY: "environment-secret" },
-	);
+test("existing extension settings are loaded without rewriting the file", (t) => {
+	const agentDir = temporaryAgentDir(t);
+	const directory = join(agentDir, "pi-web-tools");
+	const path = join(directory, "settings.json");
+	mkdirSync(directory);
+	const existing = ' { "search": { "timeoutSeconds": 40, "defaultMaxResults": 5, "defaultDepth": "fast", "apiKey": "$EXA_API_KEY" } }\n';
+	writeFileSync(path, existing);
 
-	assert.equal(configuration.searchActiveByDefault, true);
-	assert.equal(configuration.settings.search.timeoutSeconds, 10);
+	const configuration = loadWebToolsConfiguration({ agentDir, env: { EXA_API_KEY: "test-secret" } });
+	assert.equal(configuration.settings.search.timeoutSeconds, 40);
 	assert.equal(configuration.settings.search.defaultMaxResults, 5);
 	assert.equal(configuration.settings.search.defaultDepth, "fast");
 	assert.ok(configuration.searchApiKey);
-	assert.equal(Redacted.value(configuration.searchApiKey), "environment-secret");
+	assert.equal(Redacted.value(configuration.searchApiKey), "test-secret");
 	assert.equal(String(configuration.searchApiKey), "<redacted>");
+	assert.deepEqual(configuration.issues, []);
+	assert.equal(readFileSync(path, "utf8"), existing);
 });
 
-test("invalid project values preserve valid global values", () => {
+test("invalid JSON is not replaced and defaults are used", (t) => {
+	const agentDir = temporaryAgentDir(t);
+	const directory = join(agentDir, "pi-web-tools");
+	const path = join(directory, "settings.json");
+	mkdirSync(directory);
+	writeFileSync(path, "{ invalid");
+
+	const configuration = loadWebToolsConfiguration({ agentDir, env: {} });
+	assert.deepEqual(configuration.settings, getWebToolsSettings());
+	assert.match(configuration.issues.join("\n"), /Could not read or parse/);
+	assert.equal(readFileSync(path, "utf8"), "{ invalid");
+});
+
+test("an unavailable settings path does not prevent use of the defaults", (t) => {
+	const agentDir = temporaryAgentDir(t);
+	writeFileSync(join(agentDir, "pi-web-tools"), "not a directory");
+
+	const configuration = loadWebToolsConfiguration({ agentDir, env: {} });
+	assert.deepEqual(configuration.settings, getWebToolsSettings());
+	assert.equal(configuration.issues.length, 1);
+});
+
+test("invalid values fall back to defaults without discarding valid fields", () => {
 	const configuration = resolveWebToolsConfiguration(
-		{ webTools: { search: { timeoutSeconds: 40, defaultDepth: "fast" } } },
-		{ webTools: { search: { timeoutSeconds: 0, defaultDepth: "unsupported" } } },
+		{ search: { endpoint: "https://user:password@example.com", timeoutSeconds: 0, defaultDepth: "unsupported", defaultMaxResults: 4 } },
 		{},
 	);
 
-	assert.equal(configuration.settings.search.timeoutSeconds, 40);
-	assert.equal(configuration.settings.search.defaultDepth, "fast");
-	assert.equal(configuration.issues.length, 2);
+	const defaults = getWebToolsSettings().search;
+	assert.equal(configuration.settings.search.endpoint, defaults.endpoint);
+	assert.equal(configuration.settings.search.timeoutSeconds, defaults.timeoutSeconds);
+	assert.equal(configuration.settings.search.defaultDepth, defaults.defaultDepth);
+	assert.equal(configuration.settings.search.defaultMaxResults, 4);
+	assert.equal(configuration.issues.length, 3);
+	assert.ok(!JSON.stringify(configuration.issues).includes("password"));
 });
 
 test("missing API key environment variable is reported without a secret", () => {
-	const configuration = resolveWebToolsConfiguration(
-		{ webTools: { search: { apiKey: "$EXA_API_KEY" } } },
-		undefined,
-		{},
-	);
+	const configuration = resolveWebToolsConfiguration({ search: { apiKey: "$EXA_API_KEY" } }, {});
 
 	assert.equal(configuration.searchApiKey, undefined);
 	assert.equal(configuration.searchConfigurationError, "Exa API key environment variable EXA_API_KEY is not set");
 	assert.equal(JSON.stringify(configuration).includes("$EXA_API_KEY"), false);
-});
-
-test("untrusted project settings are not read", () => {
-	const root = mkdtempSync(join(tmpdir(), "web-tools-settings-"));
-	const agentDir = join(root, "agent");
-	const cwd = join(root, "project");
-	mkdirSync(agentDir, { recursive: true });
-	mkdirSync(join(cwd, CONFIG_DIR_NAME), { recursive: true });
-	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ webTools: { search: { timeoutSeconds: 20 } } }));
-	writeFileSync(
-		join(cwd, CONFIG_DIR_NAME, "settings.json"),
-		JSON.stringify({ webTools: { search: { timeoutSeconds: 60, activeByDefault: true } } }),
-	);
-
-	try {
-		const untrusted = loadWebToolsConfiguration({ cwd, agentDir, projectTrusted: false, env: {} });
-		const trusted = loadWebToolsConfiguration({ cwd, agentDir, projectTrusted: true, env: {} });
-		assert.equal(untrusted.settings.search.timeoutSeconds, 20);
-		assert.equal(untrusted.searchActiveByDefault, false);
-		assert.equal(trusted.settings.search.timeoutSeconds, 60);
-		assert.equal(trusted.searchActiveByDefault, true);
-	} finally {
-		rmSync(root, { recursive: true, force: true });
-	}
 });

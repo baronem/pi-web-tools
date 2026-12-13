@@ -5,7 +5,7 @@ Pi extension that registers two public-web tools:
 - `webfetch` — fetch one public URL as markdown, text, html, or an inline raster image
 - `websearch` — search the public web for current information and candidate URLs
 
-`webfetch` is always available. `websearch` is registered but hidden from the model by default and can be toggled with `/websearch`.
+Both tools are on by default. To turn off search for one Pi run while keeping fetch, start Pi with `pi --exclude-tools websearch`.
 
 ## Tools
 
@@ -46,7 +46,6 @@ Parameters:
 
 Current defaults:
 
-- `activeByDefault`: `false`
 - `provider`: `exa`
 - `endpoint`: `https://mcp.exa.ai/mcp`
 - `timeoutSeconds`: `25`
@@ -62,36 +61,11 @@ Behavior notes:
 - search responses are limited to `1 MB`
 - provider requests currently send `livecrawl: "fallback"` and `contextMaxCharacters: 2000`
 
-## Websearch toggle
-
-Run:
-
-```text
-/websearch
-```
-
-The command toggles websearch for the current runtime. The footer always displays either `websearch: off` or `websearch: on`.
-
-When off, websearch is absent from the model's active tool schema, available-tools prompt, and active tool guidelines. Toggling preserves every unrelated Pi or extension tool. It does not rewrite settings, so a new runtime starts from `activeByDefault` again.
-
 ## Configuration
 
-Add a `webTools.search` block to global Pi settings at `~/.pi/agent/settings.json`. The following is a complete minimal example containing only fields relevant to this extension; it is also available as [`settings.example.json`](settings.example.json):
+On first load, the extension creates `<agent-dir>/pi-web-tools/settings.json` with the defaults shown in [`settings.example.json`](settings.example.json). `<agent-dir>` is Pi's configured agent directory (normally `~/.pi/agent`), not the extension checkout. Existing files are never overwritten. Edit the file and run `/reload` or restart Pi to apply changes.
 
-```json
-{
-  "webTools": {
-    "search": {
-      "activeByDefault": false,
-      "endpoint": "https://mcp.exa.ai/mcp",
-      "apiKey": "$EXA_API_KEY",
-      "timeoutSeconds": 25,
-      "defaultMaxResults": 8,
-      "defaultDepth": "auto"
-    }
-  }
-}
-```
+All `search` fields are optional. With `apiKey: null` (the default), search uses Exa's unauthenticated public endpoint.
 
 The API key can be a literal value:
 
@@ -105,15 +79,9 @@ or an environment-variable reference:
 "apiKey": "$EXA_API_KEY"
 ```
 
-`${EXA_API_KEY}` syntax is also accepted. Prefer an environment reference; if using a literal, keep it in global settings rather than a project file that might be committed. API keys are wrapped as redacted values internally and are never included in tool output or provider errors.
+`${EXA_API_KEY}` syntax is also accepted. Prefer an environment reference, and keep any literal key private. API keys are wrapped as redacted values internally and are never included in tool output or provider errors.
 
-A trusted project can override global values in `.pi/settings.json` using the same block. Project settings are ignored when the project is not trusted. Resolution order is:
-
-1. built-in defaults
-2. global Pi settings
-3. trusted project Pi settings
-
-Pi does not currently register extension-owned fields in its `/settings` interface, so this block is read and validated by the extension itself.
+Older `webTools` blocks in Pi's global or project `settings.json` are not read or migrated.
 
 The underlying `webfetch` defaults remain internal and can be overridden per call with `format` and `timeout`.
 
